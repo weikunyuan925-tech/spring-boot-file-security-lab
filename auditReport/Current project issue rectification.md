@@ -680,7 +680,7 @@ private static final String DUMMY_PASSWORD_HASH
   | PATH-03 | 下载数据库记录的文件路径指向上传目录之外                     | HTTP 404，文件不存在                                         |
   | PATH-04 | 下载数据库记录指向上传目录内的符号链接文件                   | HTTP 404，文件不存在                                         |
   | PATH-05 | 下载数据库记录指向普通目录而不是文件                         | HTTP 404，文件不存在                                         |
-  |         | ![](../picture/21.png)                                       |                                                              |
+  |         | <img src="../picture/21.png" style="zoom:200%;" />           |                                                              |
   | PATH-06 | 检查文件时删除或替换文件<br />先在delete接口的Files.move()，打下断点，随后运行删除接口，删除 race-test.pdf<br />1.文件被删除<br />T1：程序检查 race-test.pdf，文件存在。 <br />T2：程序检查文件是普通文件。<br />T3：程序确认文件位于上传目录。 <br />T4：另一个进程删除 race-test.pdf。即模拟删除文件，自行将文件删除 <br />T5：程序执行 Files.move()。<br />2.文件被替换<br />T1：程序检查 race-test.pdf，是正常文件。<br />T2：程序完成路径校验。 <br />T3：另一个进程将原文件改名。使用powershell<br />$path = "C:\Users\2222\filelab-uploads\xxxc.jpg"<br/>Move-Item $path "$path.bak"<br/>Set-Content -Path $path -Value "replacement test content" <br />T4：另一个进程创建一个新创建的替换文件 race-test.pdf，原文件为xx.bak。 <br />T5：程序执行 Files.move()。 | 1.返回http500，文件删除失败，文件删除过程中发生磁盘操作异常，fileId=60, userId=21122030xxxxx33<br />2.数据库记录删除，原文件留下xx.bak，发现 TOCTOU 风险 |
   | PATH-07 | 删除普通文件                                                 | 正常完成                                                     |
 

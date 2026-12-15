@@ -32,6 +32,7 @@ public class AdminFileController {
     @GetMapping
     public Result<Map<String, Object>> list(
             @RequestAttribute("userId") Long currentUserId,
+            jakarta.servlet.http.HttpServletResponse response,
             @RequestParam(defaultValue = "1") long page,
             @RequestParam(defaultValue = "10") long size) {
 
@@ -40,16 +41,19 @@ public class AdminFileController {
                 sysUserMapper.selectById(currentUserId);
 
         if (currentUser == null) {
+            response.setStatus(401);
             return Result.error(401, "用户不存在或已失效");
         }
 
         // 2. 检查管理员权限
         if (!"ADMIN".equals(currentUser.getRole())) {
+            response.setStatus(403);
             return Result.error(403, "无权查看文件管理列表");
         }
 
         // 3. 校验分页参数
         if (page < 1 || size < 1 || size > 100) {
+            response.setStatus(400);
             return Result.error(400, "分页参数不合法");
         }
 
