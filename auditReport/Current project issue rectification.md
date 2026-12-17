@@ -724,3 +724,45 @@ private static final String DUMMY_PASSWORD_HASH
 
 - 状态：通过。
 
+
+### A13：下载接口的访问控制与文件路径安全测试
+
+- **代码文件：**
+    - `FileController.java`
+    - `FileService.java`
+    - `FileStorageConfig.java`
+    - 测试类：`FileControllerDownloadSecurityTest.java`
+
+- **审计目标：**
+  验证下载接口是否正确执行身份认证、文件所有权校验、物理路径边界校验，以及符号链接防护。
+
+- **测试接口：**
+  `GET /api/file/download/{fileId}`
+
+- **复测方法及结果：**
+
+  | 编号 | 测试场景 | 预期结果 | 实际结果 |
+    |---|---|---|---|
+  | DOWNLOAD-01 | 未携带有效 Token 下载文件 | HTTP 401 | 通过 |
+  | DOWNLOAD-02 | 用户 A 下载用户 B 的文件 | HTTP 404 | 通过 |
+  | DOWNLOAD-03 | 用户下载自己的文件 | HTTP 200，文件内容正确 | 通过 |
+  | DOWNLOAD-04 | 数据库文件路径指向上传目录之外 | HTTP 404 | 通过 |
+  | DOWNLOAD-05 | 数据库文件路径指向符号链接文件 | HTTP 404 | 通过 |
+
+- **关键安全措施：**
+    1. 下载前验证用户身份。
+    2. 通过 `fileId` 和当前 `userId` 联合查询，限制文件所有权。
+    3. 使用规范化路径和真实路径校验上传目录边界。
+    4. 拒绝符号链接文件。
+    5. 使用 `NOFOLLOW_LINKS` 打开文件，减少检查与实际读取之间的路径竞争风险。
+    6. 使用已打开的文件句柄返回下载流，避免响应阶段再次按路径打开文件。
+
+- **测试结果：**
+  `FileControllerDownloadSecurityTest`：5 项测试全部通过，Failures=0、Errors=0、Skipped=0。
+
+  `mvn clean test`：全量回归测试通过。
+
+- **状态：通过本轮自动化安全测试。**
+
+- **风险说明：**
+  本轮测试验证了上述五种场景，不代表所有文件系统并发竞争风险均已消除。后续仍需结合文件删除接口的 TOCTOU 问题继续审计。
