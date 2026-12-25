@@ -542,6 +542,17 @@ public class FileController {
 
                 return Result.failure(500, "文件暂存失败");
             }
+
+            // 移动后再次验证隔离文件
+            if (Files.isSymbolicLink(quarantinePath)
+                    || !Files.isRegularFile(quarantinePath, LinkOption.NOFOLLOW_LINKS)) {
+
+                log.error("隔离文件验证失败，停止删除数据库记录，fileId={}, quarantinePath={}",
+                        id, quarantinePath);
+
+                return Result.failure(500, "隔离文件验证失败，需人工处理");
+            }
+
             // 13. 删除数据库记录
             int rows;
 
