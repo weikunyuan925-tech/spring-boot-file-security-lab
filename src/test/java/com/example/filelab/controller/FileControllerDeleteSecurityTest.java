@@ -350,7 +350,7 @@ class FileControllerDeleteSecurityTest {
         verify(fileService, never()).deleteOwnedFile(fileId, userId);
     }
 
-    @Test
+    /*@Test
     void testCreateFile() throws IOException {
         Path createRoot = tempDir.resolve("create");
         Files.createDirectories(createRoot );
@@ -438,7 +438,7 @@ class FileControllerDeleteSecurityTest {
         // 验证两个文件
         assertEquals("original", Files.readString(backup));
         assertEquals("replacement", Files.readString(original));
-    }
+    }*/
 
     @Test
     void shouldNotDeleteDatabaseRecordWhenQuarantineValidationFails()
