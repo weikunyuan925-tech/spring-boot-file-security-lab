@@ -21,18 +21,16 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
-import java.util.concurrent.CountDownLatch;
+import java.nio.file.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-import static org.junit.jupiter.api.Assertions.*;
+
 @ContextConfiguration(classes = FileControllerDeleteSecurityTest.TestConfig.class)
 @WebMvcTest(FileController.class)
 class FileControllerDeleteSecurityTest {
@@ -566,7 +564,7 @@ class FileControllerDeleteSecurityTest {
         when(storageConfig.getQuarantineRoot()).thenReturn(quarantineRoot);
         when(request.getAttribute("userId")).thenReturn(1L);
 
-        FileController controller = new FileController(null,fileService, null,storageConfig);
+        FileController controller = new FileController(null, fileService, null, storageConfig);
 
         AtomicInteger originalPathExistsChecks = new AtomicInteger();
 
@@ -652,6 +650,330 @@ class FileControllerDeleteSecurityTest {
         }
     }
 
+
+    @Test
+    void shouldRejectDeleteWhenQuarantineRootIsInsideUploadRoot() throws IOException {
+        Path uploadRoot = Files.createDirectory(tempDir.resolve("uploads"));
+        //这就模拟了一个错误配置：隔离目录被设置在上传目录里面。
+        Path quarantineRoot = Files.createDirectory(uploadRoot.resolve("quarantine"));
+
+        Path originalFile = uploadRoot.resolve("test.pdf");
+        Files.writeString(originalFile, "test file");
+
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setId(7L);
+        fileInfo.setUserId(1L);
+        fileInfo.setFilePath(originalFile.toString());
+
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+
+        when(fileService.getOwnedFile(7L, 1L)).thenReturn(fileInfo);
+        when(storageConfig.getUploadRoot()).thenReturn(uploadRoot);
+        when(storageConfig.getQuarantineRoot()).thenReturn(quarantineRoot);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+
+        var result = controller.deleteFile(7L, request);
+
+        assertEquals(500, result.getCode());
+
+        verify(fileService, never()).deleteOwnedFile(7L, 1L);
+
+        assertTrue(Files.exists(originalFile));
+
+        try (Stream<Path> files = Files.list(quarantineRoot)) {
+            assertEquals(0, files.count());
+        }
+    }
+
+    @Test
+    void shouldRejectDeleteWhenFileIdIsZero() throws IOException {
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+        //文件 ID 为0时，是否也会被拒绝
+        var result = controller.deleteFile(0L, request);
+        //测试另一个边界：文件 ID 为负数时，是否也会被拒绝
+        var negativeResult = controller.deleteFile(-1L, request);
+
+        assertEquals(400, negativeResult.getCode());
+
+        verify(fileService, never()).getOwnedFile(anyLong(), anyLong());
+
+        assertEquals(400, result.getCode());
+
+        verify(fileService, never()).getOwnedFile(anyLong(), anyLong());
+    }
+
+    @Test
+    void shouldRejectDeleteWhenUserIdIsMissing() throws IOException {
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        //测试 userId 缺失时是否会提前拒绝请求。
+        when(request.getAttribute("userId")).thenReturn(null);
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+
+        var result = controller.deleteFile(7L, request);
+
+        assertEquals(401, result.getCode());
+
+        verify(fileService, never()).getOwnedFile(anyLong(), anyLong());
+    }
+
+    @Test
+    void shouldRejectDeleteWhenUserIdIsZero() throws IOException {
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        //测试 userId = 0 时是否会提前拒绝请求。
+        when(request.getAttribute("userId")).thenReturn(0L);
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+
+        var result = controller.deleteFile(7L, request);
+
+        assertEquals(404, result.getCode());
+    }
+
+    @Test
+    void shouldRejectDeleteWhenUserIdIsMinus() throws IOException {
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        //测试 userId = -1 时是否会提前拒绝请求。
+        when(request.getAttribute("userId")).thenReturn(-1L);
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+
+        var result = controller.deleteFile(7L, request);
+
+        assertEquals(404, result.getCode());
+    }
+
+    @Test
+    void shouldRejectDeleteWhenAtomicMoveIsNotSupported()
+            throws Exception {
+
+        // 1. 创建临时上传目录和隔离目录
+        Path uploadRoot = Files.createDirectory(tempDir.resolve("uploads"));
+        Path quarantineRoot = Files.createDirectory(tempDir.resolve("quarantine"));
+
+        // 2. 在上传目录创建一个真实文件
+        Path originalFile = uploadRoot.resolve("test.pdf");
+        Files.writeString(originalFile, "test file");
+
+        // 3. 模拟数据库文件记录
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setId(7L);
+        fileInfo.setUserId(1L);
+        fileInfo.setFilePath(originalFile.toString());
+
+        // 4. 创建依赖 Mock
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+
+        when(fileService.getOwnedFile(7L, 1L)).thenReturn(fileInfo);
+        when(storageConfig.getUploadRoot()).thenReturn(uploadRoot);
+        when(storageConfig.getQuarantineRoot()).thenReturn(quarantineRoot);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+
+        // 5. 模拟原子移动失败
+        try (MockedStatic<Files> filesMock =
+                     mockStatic(Files.class, CALLS_REAL_METHODS)) {
+
+            filesMock.when(() ->
+                    Files.move(
+                            eq(originalFile),
+                            argThat(path -> path.startsWith(quarantineRoot)),
+                            eq(StandardCopyOption.ATOMIC_MOVE)
+                    )
+            ).thenThrow(new AtomicMoveNotSupportedException(
+                    originalFile.toString(),
+                    quarantineRoot.toString(),
+                    "Atomic move not supported"
+            ));
+
+            // 6. 调用删除接口
+            var result = controller.deleteFile(7L, request);
+
+            // 7. 验证返回 500
+            assertEquals(500, result.getCode());
+
+            // 8. 验证数据库删除方法没有被调用
+            verify(fileService, never()).deleteOwnedFile(7L, 1L);
+
+            // 9. 验证文件被删除，在隔离目录无文件
+            assertTrue(Files.exists(originalFile));
+
+            // 上传目录仍有原文件
+            try (Stream<Path> files = Files.list(uploadRoot)) {
+                assertEquals(1, files.count());
+            }
+
+            // 隔离目录没有文件
+            try (Stream<Path> files = Files.list(quarantineRoot)) {
+                assertEquals(0, files.count());
+            }
+        }
+    }
+
+    @Test
+    void shouldRejectDeleteWhenFileMoveThrowsIOException()
+            throws Exception {
+
+        // 1. 创建临时上传目录和隔离目录
+        Path uploadRoot = Files.createDirectory(tempDir.resolve("uploads"));
+        Path quarantineRoot = Files.createDirectory(tempDir.resolve("quarantine"));
+
+        // 2. 在上传目录创建一个真实文件
+        Path originalFile = uploadRoot.resolve("test.pdf");
+        Files.writeString(originalFile, "test file");
+
+        // 3. 模拟数据库文件记录
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setId(7L);
+        fileInfo.setUserId(1L);
+        fileInfo.setFilePath(originalFile.toString());
+
+        // 4. 创建依赖 Mock
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+
+        when(fileService.getOwnedFile(7L, 1L)).thenReturn(fileInfo);
+        when(storageConfig.getUploadRoot()).thenReturn(uploadRoot);
+        when(storageConfig.getQuarantineRoot()).thenReturn(quarantineRoot);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+
+        // 5. 模拟普通 IOException 导致文件移动失败
+        try (MockedStatic<Files> filesMock =
+                     mockStatic(Files.class, CALLS_REAL_METHODS)) {
+
+            filesMock.when(() ->
+                    Files.move(
+                            eq(originalFile),
+                            argThat(path -> path.startsWith(quarantineRoot)),
+                            eq(StandardCopyOption.ATOMIC_MOVE)
+                    )
+            ).thenThrow(new IOException("Simulated file move failure"));
+
+            // 6. 调用删除接口
+            var result = controller.deleteFile(7L, request);
+
+            // 7. 验证返回 500
+            assertEquals(500, result.getCode());
+
+            // 8. 验证数据库删除方法没有被调用
+            verify(fileService, never()).deleteOwnedFile(7L, 1L);
+
+            // 9. 验证文件被删除，在隔离目录无文件
+            assertTrue(Files.exists(originalFile));
+
+            // 上传目录仍有原文件
+            try (Stream<Path> files = Files.list(uploadRoot)) {
+                assertEquals(1, files.count());
+            }
+
+            // 隔离目录没有文件
+            try (Stream<Path> files = Files.list(quarantineRoot)) {
+                assertEquals(0, files.count());
+            }
+        }
+    }
+
+    @Test
+    void shouldKeepFileInQuarantineWhenDatabaseDeleteThrowsAndRestoreFails()
+            throws Exception {
+
+        //1. 文件暂存成功：原文件从 uploads 移动到 quarantine。
+        //2. 数据库删除失败：调用 fileService.deleteOwnedFile(7L, 1L)，抛出 RuntimeException。
+        //3. 文件恢复失败：Controller 尝试把隔离目录中的文件移回上传目录，但我们模拟了 IOException。
+        //4. 返回 500：文件无法恢复，仍然留在隔离目录。
+
+        // 1. 创建临时上传目录和隔离目录
+        Path uploadRoot = Files.createDirectory(tempDir.resolve("uploads"));
+        Path quarantineRoot = Files.createDirectory(tempDir.resolve("quarantine"));
+
+        // 2. 在上传目录创建一个真实文件
+        Path originalFile = uploadRoot.resolve("test.pdf");
+        Files.writeString(originalFile, "test file");
+
+        // 3. 模拟数据库文件记录
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setId(7L);
+        fileInfo.setUserId(1L);
+        fileInfo.setFilePath(originalFile.toString());
+
+        // 4. 创建依赖 Mock
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+
+        when(fileService.getOwnedFile(7L, 1L)).thenReturn(fileInfo);
+        when(storageConfig.getUploadRoot()).thenReturn(uploadRoot);
+        when(storageConfig.getQuarantineRoot()).thenReturn(quarantineRoot);
+        when(request.getAttribute("userId")).thenReturn(1L);
+        //文件已经移动到隔离目录后，数据库删除操作会抛出异常。
+        when(fileService.deleteOwnedFile(7L, 1L))
+                .thenThrow(new RuntimeException("Database delete failed"));
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+
+        // 5.
+        try (MockedStatic<Files> filesMock =
+                     mockStatic(Files.class, invocation -> {
+
+                         // 只特殊处理 Files.move()
+                         if (invocation.getMethod().getName().equals("move")) {
+
+                             Path source = invocation.getArgument(0);
+
+                             // 从隔离目录恢复文件时，模拟失败
+                             if (source.startsWith(quarantineRoot)) {
+                                 throw new IOException("Simulated restore failure");
+                             }
+                         }
+
+                         // 其他操作，以及第一次移动，都执行真实方法
+                         return invocation.callRealMethod();
+                     })) {
+
+            var result = controller.deleteFile(7L, request);
+
+            assertEquals(500, result.getCode());
+
+            //这里数据库删除方法应该被调用一次，因为异常发生在数据库删除阶段，而不是文件移动阶段。
+            verify(fileService).deleteOwnedFile(7L, 1L);
+
+            assertFalse(Files.exists(originalFile));
+
+            try (Stream<Path> files = Files.list(quarantineRoot)) {
+                assertEquals(1, files.count());
+            }
+        }
+    }
 
     @Configuration(proxyBeanMethods = false)
     @Import({
