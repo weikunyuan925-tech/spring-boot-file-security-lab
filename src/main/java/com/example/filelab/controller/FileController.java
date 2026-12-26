@@ -626,6 +626,13 @@ public class FileController {
 
         try {
 
+            //拒绝符号链接和目录
+            if (Files.isSymbolicLink(quarantinePath)
+                    || !Files.isRegularFile(quarantinePath, LinkOption.NOFOLLOW_LINKS)) {
+                log.error("恢复失败，隔离对象不是普通文件：{}", quarantinePath);
+                return false;
+            }
+
             // 隔离文件不存在，无法恢复
             if (!Files.exists(quarantinePath, LinkOption.NOFOLLOW_LINKS)) {
 

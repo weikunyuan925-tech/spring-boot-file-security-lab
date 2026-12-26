@@ -975,6 +975,192 @@ class FileControllerDeleteSecurityTest {
         }
     }
 
+    @Test
+    void shouldNotOverwriteExistingFileWhenRestoreFails()
+            throws Exception {
+
+        //增加一个恢复防覆盖测试
+        //测试场景：
+        //1. 原文件先被移动到隔离目录。
+        //2. 模拟数据库删除失败。
+        //3. 在数据库异常发生时，模拟其他进程在原始路径创建一个新文件，内容为 replacement。
+        //4. Controller 尝试恢复。
+        //5. restoreFile() 发现原始路径已经存在，拒绝恢复。
+
+        Path uploadRoot = Files.createDirectory(tempDir.resolve("uploads"));
+        Path quarantineRoot = Files.createDirectory(tempDir.resolve("quarantine"));
+
+        Path originalFile = uploadRoot.resolve("test.pdf");
+        Files.writeString(originalFile, "original");
+
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setId(7L);
+        fileInfo.setUserId(1L);
+        fileInfo.setFilePath(originalFile.toString());
+
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+
+        when(fileService.getOwnedFile(7L, 1L)).thenReturn(fileInfo);
+        when(storageConfig.getUploadRoot()).thenReturn(uploadRoot);
+        when(storageConfig.getQuarantineRoot()).thenReturn(quarantineRoot);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        // 模拟数据库删除失败前，其他进程在原路径创建新文件
+        when(fileService.deleteOwnedFile(7L, 1L))
+                .thenAnswer(invocation -> {
+                    Files.writeString(originalFile, "replacement");
+                    //因为FileController.java中对于
+                    // 删除数据库记录
+                    // int rows;
+                    // try {  rows = fileService.deleteOwnedFile(id, userId);
+                    //         } catch (RuntimeException dbException) {
+                    //运行异常后执行恢复程序
+                    //boolean restored = restoreFile(quarantinePath, filePath);
+                    throw new RuntimeException("Database delete failed");
+                    //又或者直接return 0；走下一步，检查发现没有删除到数据再走恢复程序，两者不同。
+                });
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+
+        var result = controller.deleteFile(7L, request);
+
+        assertEquals(500, result.getCode());
+
+        // 原路径上的新文件必须保留，不能被恢复操作覆盖
+        assertEquals("replacement", Files.readString(originalFile));
+
+        // 原文件仍然保留在隔离目录
+        try (Stream<Path> files = Files.list(quarantineRoot)) {
+            assertEquals(1, files.count());
+        }
+    }
+
+
+    @Test
+    void shouldNotRestoreDirectoryFromQuarantine() throws Exception {
+        //数据库删除失败后，隔离目录中的文件被替换成目录，restoreFile() 是否会错误地把目录恢复到原文件位置。
+
+        Path uploadRoot = Files.createDirectory(tempDir.resolve("uploads"));
+        Path quarantineRoot = Files.createDirectory(tempDir.resolve("quarantine"));
+
+        Path originalFile = uploadRoot.resolve("test.pdf");
+        Files.writeString(originalFile, "original");
+
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setId(7L);
+        fileInfo.setUserId(1L);
+        fileInfo.setFilePath(originalFile.toString());
+
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+
+        when(fileService.getOwnedFile(7L, 1L)).thenReturn(fileInfo);
+        when(storageConfig.getUploadRoot()).thenReturn(uploadRoot);
+        when(storageConfig.getQuarantineRoot()).thenReturn(quarantineRoot);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        when(fileService.deleteOwnedFile(7L, 1L))
+                .thenAnswer(invocation -> {
+                    // 此时原文件已经被移动到隔离目录
+                    Path quarantineFile;
+
+                    try (Stream<Path> files = Files.list(quarantineRoot)) {
+                        //从流 files 中取第一个元素；如果流里没有任何元素，就抛出异常。
+                        quarantineFile = files.findFirst().orElseThrow();
+                    }
+
+                    // 模拟其他进程替换隔离文件
+                    Files.delete(quarantineFile);
+                    Files.createDirectory(quarantineFile);
+
+                    // 模拟数据库删除失败，进入恢复流程
+                    return 0;
+                });
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+
+        var result = controller.deleteFile(7L, request);
+
+        assertEquals(500, result.getCode());
+
+        // 安全预期：不能把隔离目录恢复成原文件
+        assertFalse(Files.exists(originalFile));
+
+        // 被替换的目录应该留在隔离目录，等待人工处理
+        try (Stream<Path> files = Files.list(quarantineRoot)) {
+            Path remaining = files.findFirst().orElseThrow();
+            assertTrue(Files.isDirectory(remaining));
+        }
+    }
+
+
+    @Test
+    void shouldNotRestoreSymbolicLinkFromQuarantine() throws Exception {
+
+        //模拟数据库删除失败，但在恢复之前，把隔离文件替换成一个指向其他文件的符号链接。
+
+        Path uploadRoot = Files.createDirectory(tempDir.resolve("uploads"));
+        Path quarantineRoot = Files.createDirectory(tempDir.resolve("quarantine"));
+
+        Path originalFile = uploadRoot.resolve("test.pdf");
+        Files.writeString(originalFile, "original");
+
+        Path targetFile = tempDir.resolve("outside.txt");
+        Files.writeString(targetFile, "outside");
+
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setId(7L);
+        fileInfo.setUserId(1L);
+        fileInfo.setFilePath(originalFile.toString());
+
+        FileService fileService = mock(FileService.class);
+        FileStorageConfig storageConfig = mock(FileStorageConfig.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+
+        when(fileService.getOwnedFile(7L, 1L)).thenReturn(fileInfo);
+        when(storageConfig.getUploadRoot()).thenReturn(uploadRoot);
+        when(storageConfig.getQuarantineRoot()).thenReturn(quarantineRoot);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        when(fileService.deleteOwnedFile(7L, 1L))
+                .thenAnswer(invocation -> {
+                    Path quarantineFile;
+
+                    try (Stream<Path> files = Files.list(quarantineRoot)) {
+                        quarantineFile = files.findFirst().orElseThrow();
+                    }
+
+                    // 删除隔离文件，创建指向外部文件的符号链接
+                    Files.delete(quarantineFile);
+                    Files.createSymbolicLink(quarantineFile, targetFile);
+
+                    // 模拟数据库删除失败，触发恢复
+                    return 0;
+                });
+
+        FileController controller =
+                new FileController(null, fileService, null, storageConfig);
+
+        var result = controller.deleteFile(7L, request);
+
+        assertEquals(500, result.getCode());
+        assertFalse(Files.exists(originalFile));
+
+        try (Stream<Path> files = Files.list(quarantineRoot)) {
+            Path remaining = files.findFirst().orElseThrow();
+            assertTrue(Files.isSymbolicLink(remaining));
+        }
+
+        // 外部目标文件不能被修改
+        assertEquals("outside", Files.readString(targetFile));
+    }
+
+
     @Configuration(proxyBeanMethods = false)
     @Import({
             FileController.class,
