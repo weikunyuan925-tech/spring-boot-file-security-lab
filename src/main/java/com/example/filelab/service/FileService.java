@@ -9,6 +9,11 @@ import com.example.filelab.common.FileUploadException;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardOpenOption;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -97,6 +102,8 @@ public class FileService {
             String detectedMime) throws FileUploadException {
 
         Path savedPath = null;
+        //用来记录：目标文件是否确实由本次上传创建。
+        boolean fileCreated = false;
 
         try {
             // 1. 获取已经规范化的上传根目录
@@ -104,7 +111,16 @@ public class FileService {
                     .toAbsolutePath()
                     .normalize();
 
-            Files.createDirectories(uploadRoot);
+            //为什么不再调用 createDirectories()？
+            //上传目录已经由 FileStorageConfig.init() 初始化。上传过程中不应该再次创建目录，尤其不能让运行时被替换成符号链接的路径被当成正常目录处理。
+            // Files.createDirectories(uploadRoot);
+
+            //这里的 NOFOLLOW_LINKS 表示检查目录时不跟随符号链接。
+            // 上传目录必须已经存在，且不能是符号链接
+            if (Files.isSymbolicLink(uploadRoot)
+                    || !Files.isDirectory(uploadRoot, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalStateException("上传目录不存在或不是安全的普通目录");
+            }
 
             // 2. 使用 UUID 生成服务器端文件名
             String storedName = UUID.randomUUID() + extension;
@@ -116,8 +132,23 @@ public class FileService {
                 throw new IllegalStateException("非法文件保存路径");
             }
 
-            // 3. 先写入磁盘
-            file.transferTo(savedPath);
+            // 3. 先写入磁盘，上传失败的清理逻辑可能删除非本次上传创建的文件，遂用下面的方式修改
+            //file.transferTo(savedPath);
+            // 3. 以 CREATE_NEW 方式创建文件，禁止覆盖已有文件
+            try (
+                    InputStream inputStream = file.getInputStream();
+                    OutputStream outputStream = Files.newOutputStream(
+                            savedPath,
+                            //CREATE_NEW 目标文件存在时直接抛出异常，不覆盖。
+                            StandardOpenOption.CREATE_NEW,
+                            StandardOpenOption.WRITE
+                    )
+            ) {
+                // 文件创建成功后，才允许后续失败清理
+                fileCreated = true;
+
+                inputStream.transferTo(outputStream);
+            }
 
             // 4. 再构建数据库记录
             FileInfo info = new FileInfo();
@@ -141,7 +172,7 @@ public class FileService {
 
         } catch (Exception e) {
             // 文件写入或数据库保存失败，尝试删除本次生成的文件
-            if (savedPath != null) {
+            if (savedPath != null && fileCreated) {
                 try {
                     Files.deleteIfExists(savedPath);
                 } catch (IOException cleanupException) {
