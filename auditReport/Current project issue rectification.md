@@ -191,94 +191,16 @@ Token 和登录失败记录目前使用单机内存存储，尚未实现多实�
 - 修复建议：文件删除操作增加隔离目录和失败补偿机制。删除数据库记录前先将文件移动到隔离目录；数据库删除失败时尝试恢复原文件；数据库删除成功后清理隔离文件。同时增加路径校验、普通文件检查及并发删除测试。
 
   ```java
-  //删除逻辑
-  Path filePath;
-  Path quarantinePath;
-      try {
-          // 获取上传目录和隔离目录
-          Path uploadRoot = fileStorageConfig.getUploadRoot().toRealPath();
-          Path quarantineRoot = fileStorageConfig.getQuarantineRoot().toRealPath();
-          // 规范化数据库中的文件路径
-          filePath = Paths.get(fileInfo.getFilePath()).toAbsolutePath().normalize();
-          // 检查文件路径是否位于上传目录内
-          if (filePath.equals(uploadRoot) || !filePath.startsWith(uploadRoot)) {    
-              return Result.failure(400, "非法文件路径");
-          }
-          // 检查文件是否存在，不跟随符号链接
-          if (!Files.exists(filePath, LinkOption.NOFOLLOW_LINKS)) {
-              return Result.failure(404, "磁盘文件不存在");
-          }
-          // 拒绝符号链接及非普通文件
-          if (Files.isSymbolicLink(filePath) || !Files.isRegularFile(filePath, LinkOption.NOFOLLOW_LINKS)) {
-              return Result.failure(400, "目标文件类型不合法");
-          }
-          // 再次确认文件真实路径位于上传目录内
-          Path realFilePath = filePath.toRealPath();
-          if (!realFilePath.startsWith(uploadRoot)) {
-              return Result.failure(400, "非法文件路径");
-          }
-          // 检查隔离目录不能位于上传目录内部
-          if (quarantineRoot.startsWith(uploadRoot)) {    
-              return Result.failure(500, "文件存储配置错误");
-          }
-          // 生成随机隔离文件名
-          quarantinePath = quarantineRoot.resolve(UUID.randomUUID() + ".tmp");
-          // 先将原文件移动到隔离目录，核心操作Files.move
-          try {
-              Files.move(filePath, quarantinePath, StandardCopyOption.ATOMIC_MOVE);
-          } catch (AtomicMoveNotSupportedException e) {
-              return Result.failure(500, "文件暂存失败");
-          }
-          // 删除数据库记录
-          int rows;
-          try {
-              rows = fileService.deleteOwnedFile(id, userId);
-          } catch (RuntimeException dbException) {
-              // 数据库操作异常，尝试恢复原文件
-              restoreFile(quarantinePath, filePath);
-              return Result.failure(500, "数据库删除失败");
-          }
-          // 检查数据库删除结果
-          if (rows != 1) {
-              // 数据库没有成功删除记录，恢复原文件
-              boolean restored = restoreFile(quarantinePath, filePath);
-              if (!restored) {
-                  return Result.failure(500, "删除失败，文件已暂存，需人工恢复");
-              }
-              return Result.failure(500, "数据库记录删除失败");
-          }
-          // 数据库删除成功，清理隔离文件
-          try {
-              Files.deleteIfExists(quarantinePath);
-          } catch (IOException cleanupException) { 
-               log.error("数据库记录已删除，但隔离文件清理失败，fileId={}, quarantinePath={}",id,quarantinePath,cleanupException);
-          }
-          return Result.success("文件删除成功");
-      } catch (InvalidPathException e) {
-          return Result.failure(400, "文件路径不合法");
-      } catch (IOException e) {
-          return Result.failure(500, "文件删除失败");
-      }
-  }
-  //将隔离目录中的文件恢复到原始位置。
-  private boolean restoreFile(Path quarantinePath, Path originalPath) {
-      try {
-          // 隔离文件不存在，无法恢复
-          if (!Files.exists(quarantinePath, LinkOption.NOFOLLOW_LINKS)) {   
-              return false;
-          }
-          // 原始位置已经存在文件时，不覆盖
-          if (Files.exists(originalPath, LinkOption.NOFOLLOW_LINKS)) {
-              return false;
-          }
-          // 使用原子移动恢复文件
-          Files.move(quarantinePath, originalPath, StandardCopyOption.ATOMIC_MOVE);
-          return true;
-      } catch (IOException e) {
-          return false;
-      }
-  }
-  ```
+- 当前删除流程概述：
+  1. 校验用户身份、文件所有权及文件 ID。
+  2. 校验文件真实路径、普通文件属性及上传目录边界。
+  3. 仅允许删除上传根目录的直接子文件。
+  4. 将文件移动到隔离目录。
+  5. 删除数据库记录；失败时尝试恢复原文件。
+  6. 数据库删除成功后清理隔离文件。
+  7. 恢复时使用普通 Files.move()，不指定覆盖选项。
+
+- 注意：以上为当前流程概述，具体实现以项目当前源码为准。删除阶段仍存在尚未彻底解决的 TOCTOU 风险。
 
 - 复测方法：
 
@@ -292,9 +214,18 @@ Token 和登录失败记录目前使用单机内存存储，尚未实现多实�
   | DEL-06 | 修改数据库文件路径，使其指向上传目录外                       | 返回400，拒绝删除非法路径文件，fileId=51, userId=**, path=C:\Users\8888\Desktop\素材库\图片1.png |
   | DEL-07 | 模拟隔离文件清理失败<br />步骤：1.在删除临时文件中Files.deleteIfExists(quarantinePath)后直接抛出异常来主动模拟隔离文件清理失败，throw new IOException("DEL-07-TEST-CLEANUP-FAILED");  <br />2.后调用删除接口。 | 数据库记录已删除，但隔离文件清理失败，fileId=51, quarantinePath=C:\Users\2222\filelab-quarantine\666.tmp |
   | DEL-08 | 两个请求同时删除同一个文件<br />步骤：使用Apache JMeter测试并发，第一步：创建测试计划，打开 JMeter 后：「测试计划」「线程组」，在右侧设置：线程数（用户数）2，Ramp-Up 时间（秒）1，循环次数1<br />第二步：添加同步定时器，为了尽量让两个请求同时发出：「线程组」「添加」→「定时器」→「同步定时器」，模拟用户组的数量2，超时时间（毫秒）5000<br />第三步：添加 HTTP 请求，「线程组」「添加」→「取样器」→「HTTP 请求」，名称：DEL-08-并发删除，协议：http，服务器名称或 IP：localhost，端口号：8080，方法：DELETE，路径：/api/file/文件ID<br />第四步：配置 Authorization 请求头，「线程组」「添加」→「配置元件」→「HTTP 信息头管理器」。添加一行：Authorization `Bearer 有效Token`<br />第五步：添加结果查看器，「线程组」，选择「添加」→「监听器」→「察看结果树」。再添加一个「汇总报告」，方便查看两个请求的结果。<br />第六步：执行测试，点击 JMeter 上方绿色三角形「启动」。 | 两个请求同时删除同一个文件，只有一个请求返回成功；另一个请求返回明确的失败结果；最终数据库记录和原始文件均不存在 |
+  | DEL-09 | 删除上传目录内嵌套子目录中的文件 | HTTP 400，拒绝删除，文件保留 | 通过 |
+  | DEL-10 | 数据库删除失败，验证隔离文件恢复 | HTTP 500，原文件恢复，数据库记录保留 | 通过 |
+  | DEL-11 | 隔离文件被替换为符号链接或目录 | 拒绝恢复，不删除数据库记录 | 通过 |
+  | DEL-12 | 恢复目标文件在检查后被其他进程创建 | 不覆盖目标文件，恢复失败 | 通过 |
+  | DEL-13 | 隔离文件校验失败 | 拒绝删除数据库记录，原文件不被错误替换 | 通过 |
 
-- 状态：文件删除操作增加隔离目录和失败补偿机制。删除数据库记录前先将文件移动到隔离目录；数据库删除失败时尝试恢复原文件；数据库删除成功后清理隔离文件。同时增加路径校验、普通文件检查及并发删除测试。
-
+- 状态：
+    1. 已实现删除前隔离文件、数据库删除失败后尝试恢复、数据库删除成功后清理隔离文件的补偿机制。
+    2. 已增加文件路径边界、普通文件、符号链接、嵌套目录及隔离文件安全校验。
+    3. 恢复操作使用普通 Files.move()，不使用 ATOMIC_MOVE，避免目标文件在检查后创建时被覆盖。
+    4. 已通过自动化测试验证数据库删除失败恢复、恢复目标冲突、隔离文件异常、非法路径及并发删除等场景。
+    5. 删除阶段仍存在检查与移动之间的 TOCTOU 竞态风险，当前 Windows 环境下尚未彻底解决。具体见 A11 / PATH-06。
 
 
 
@@ -684,9 +615,21 @@ private static final String DUMMY_PASSWORD_HASH
   | PATH-06 | 检查文件时删除或替换文件<br />先在delete接口的Files.move()，打下断点，随后运行删除接口，删除 race-test.pdf<br />1.文件被删除<br />T1：程序检查 race-test.pdf，文件存在。 <br />T2：程序检查文件是普通文件。<br />T3：程序确认文件位于上传目录。 <br />T4：另一个进程删除 race-test.pdf。即模拟删除文件，自行将文件删除 <br />T5：程序执行 Files.move()。<br />2.文件被替换<br />T1：程序检查 race-test.pdf，是正常文件。<br />T2：程序完成路径校验。 <br />T3：另一个进程将原文件改名。使用powershell<br />$path = "C:\Users\2222\filelab-uploads\xxxc.jpg"<br/>Move-Item $path "$path.bak"<br/>Set-Content -Path $path -Value "replacement test content" <br />T4：另一个进程创建一个新创建的替换文件 race-test.pdf，原文件为xx.bak。 <br />T5：程序执行 Files.move()。 | 1.返回http500，文件删除失败，文件删除过程中发生磁盘操作异常，fileId=60, userId=21122030xxxxx33<br />2.数据库记录删除，原文件留下xx.bak，发现 TOCTOU 风险 |
   | PATH-07 | 删除普通文件                                                 | 正常完成                                                     |
 
-- 状态：当前实现降低了最终文件组件的符号链接及 TOCTOU 风险，但尚不能保证完全消除父目录组件被并发替换的风险。
+- 状态：
+    1. 下载接口已通过路径边界、符号链接及文件句柄相关自动化测试。
+    2. 删除接口已增加真实路径校验、普通文件校验及上传根目录直接子文件限制。
+    3. 删除操作仍存在检查与 Files.move() 之间的 TOCTOU 竞态窗口。当前 Windows 环境下 SecureDirectoryStream 不可用，BasicFileAttributes.fileKey() 返回 null，现有 Java NIO 方案无法可靠绑定检查过的文件对象。
+    4. 该风险尚未彻底修复，后续需评估 Windows 原生文件句柄操作方案。
 
+- 补充审计结论（Windows 当前测试环境）：
+    1. 删除接口在执行文件检查、真实路径校验后，再调用 Files.move()，两步之间仍存在 TOCTOU 竞态窗口。
+    2. 当前环境 SecureDirectoryStream 不可用，BasicFileAttributes.fileKey() 返回 null，无法通过现有 Java NIO 实现可靠的文件身份绑定。
+    3. 同一 Windows 登录账户启动的其他本地进程具有相同文件访问权限，目录 ACL 不能阻止该账户下的进程替换文件。
+    4. 因此，当前实现不能保证移动的一定是先前检查过的文件。该风险尚未彻底修复。
+    5. 后续如需进一步消除该风险，应评估基于 Windows 文件句柄的操作方案，例如通过 JNA/JNI 调用原生文件系统 API，并补充竞态测试。
 
+- 风险状态：未完全修复。
+- 适用范围：主要针对具有相同本地账户文件操作权限的并发进程；不能据此认定远程 Web 用户可以直接利用该竞态。
 
 ### A12：管理员文件列表接口的权限控制与数据最小化
 
