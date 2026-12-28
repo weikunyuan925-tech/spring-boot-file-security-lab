@@ -28,6 +28,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -136,6 +137,60 @@ class FileControllerDeleteSecurityTest {
             );
         }
     }
+
+
+    @Test
+    void shouldRejectDeleteWhenFileIsInsideNestedDirectory() throws Exception {
+
+        //测试只允许删除上传根目录的直接子文件，不允许删除其子目录中的文件。
+
+        Long fileId = 30L;
+        Long userId = 1L;
+
+        String token = tokenService.createToken(userId);
+
+        Path uploadRoot = tempDir.resolve("uploads");
+        Path quarantineRoot = tempDir.resolve("quarantine");
+
+        Files.createDirectories(uploadRoot);
+        Files.createDirectories(quarantineRoot);
+
+        // 在上传目录内部创建子目录和文件
+        Path nestedDirectory = Files.createDirectory(uploadRoot.resolve("nested"));
+        Path nestedFile = nestedDirectory.resolve("test.pdf");
+        Files.writeString(nestedFile, "nested file");
+
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setId(fileId);
+        fileInfo.setUserId(userId);
+        fileInfo.setFilePath(nestedFile.toString());
+
+        when(fileService.getOwnedFile(fileId, userId))
+                .thenReturn(fileInfo);
+
+        when(fileStorageConfig.getUploadRoot())
+                .thenReturn(uploadRoot.toRealPath());
+
+        when(fileStorageConfig.getQuarantineRoot())
+                .thenReturn(quarantineRoot.toRealPath());
+
+        mockMvc.perform(delete("/api/file/{id}", fileId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // 不应该执行数据库删除
+        verify(fileService, never()).deleteOwnedFile(fileId, userId);
+
+        // 原文件必须保留
+        assertTrue(Files.exists(nestedFile));
+
+        // 隔离目录不应该有文件
+        try (Stream<Path> files = Files.list(quarantineRoot)) {
+            assertEquals(0, files.count());
+        }
+    }
+
 
     @Test
     void shouldRestoreFileWhenDatabaseDeleteFails() throws Exception {
@@ -1035,6 +1090,81 @@ class FileControllerDeleteSecurityTest {
         // 原文件仍然保留在隔离目录
         try (Stream<Path> files = Files.list(quarantineRoot)) {
             assertEquals(1, files.count());
+        }
+    }
+
+
+    @Test
+    void shouldNotOverwriteFileCreatedBetweenRestoreCheckAndMove()
+            throws Exception {
+
+        //测试Files.exists() 检查通过后，另一个进程才创建目标文件，而恢复操作随后执行 Files.move(..., ATOMIC_MOVE)。
+        //- 恢复前原路径已经被其他进程创建文件；
+        //- 恢复操作没有覆盖该文件；
+        //- 原始文件仍保留在隔离目录中；
+        //- 恢复失败时没有破坏其他进程创建的数据。
+
+        Long fileId = 20L;
+        Long userId = 1L;
+        String token = tokenService.createToken(userId);
+
+        Path uploadRoot = Files.createDirectory(tempDir.resolve("uploads"));
+        Path quarantineRoot = Files.createDirectory(tempDir.resolve("quarantine"));
+
+        Path originalFile = uploadRoot.resolve("race-test.txt");
+        Files.writeString(originalFile, "original");
+
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setId(fileId);
+        fileInfo.setUserId(userId);
+        fileInfo.setFilePath(originalFile.toString());
+
+        when(fileService.getOwnedFile(fileId, userId))
+                .thenReturn(fileInfo);
+        when(fileStorageConfig.getUploadRoot())
+                .thenReturn(uploadRoot.toRealPath());
+        when(fileStorageConfig.getQuarantineRoot())
+                .thenReturn(quarantineRoot.toRealPath());
+        when(fileService.deleteOwnedFile(fileId, userId))
+                .thenThrow(new RuntimeException("模拟数据库删除失败"));
+
+        boolean[] restoreMoveIntercepted = {false};
+
+        try (MockedStatic<Files> filesMock =
+                     mockStatic(Files.class, CALLS_REAL_METHODS)) {
+
+            filesMock.when(() ->
+                    Files.move(
+                            argThat(path -> path.startsWith(quarantineRoot)),
+                            eq(originalFile)
+                    )
+            ).thenAnswer(invocation -> {
+                // 模拟其他进程在恢复检查通过后创建目标文件
+                Files.writeString(originalFile, "replacement");
+
+                restoreMoveIntercepted[0] = true;
+
+                // 执行真实移动
+                return invocation.callRealMethod();
+            });
+
+            mockMvc.perform(delete("/api/file/{id}", fileId)
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(500));
+        }
+
+        assertTrue(restoreMoveIntercepted[0],
+                "恢复阶段 Files.move 没有被拦截，测试未真正模拟竞态");
+
+        // 新创建的文件不能被覆盖
+        assertEquals("replacement", Files.readString(originalFile));
+
+        // 原始文件不能丢失，仍应留在隔离目录
+        try (var files = Files.list(quarantineRoot)) {
+            Path remaining = files.findFirst().orElseThrow();
+            assertTrue(Files.isRegularFile(remaining));
+            assertEquals("original", Files.readString(remaining));
         }
     }
 

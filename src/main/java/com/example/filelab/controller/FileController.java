@@ -524,6 +524,14 @@ public class FileController {
                 return Result.failure(400, "非法文件路径");
             }
 
+            // 10.1 上传目录子目录中的文件检查
+            if (!uploadRoot.equals(realFilePath.getParent())) {
+
+                log.warn("拒绝删除上传目录子目录中的文件，fileId={}, path={}", id, realFilePath);
+
+                return Result.failure(400, "非法文件路径");
+            }
+
             // 11. 确认隔离目录不在上传目录内部
             if (quarantineRoot.startsWith(uploadRoot)) {
 
@@ -654,8 +662,12 @@ public class FileController {
                 return false;
             }
 
-            // 使用原子移动恢复文件
-            Files.move(quarantinePath, originalPath, StandardCopyOption.ATOMIC_MOVE);
+            // 移动恢复文件
+            //- 去掉 ATOMIC_MOVE，避免依赖文件系统对原子移动目标覆盖行为的实现。
+            //- 默认移动不指定 REPLACE_EXISTING，目标已存在时应拒绝移动。
+            //- 竞态测试已经通过，验证了 Windows 环境下不会覆盖并发创建的文件。
+
+            Files.move(quarantinePath, originalPath);
 
             log.info("文件恢复成功，原始路径：{}", originalPath);
 

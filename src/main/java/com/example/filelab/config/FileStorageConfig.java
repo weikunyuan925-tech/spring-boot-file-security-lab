@@ -64,8 +64,8 @@ public class FileStorageConfig {
 
             Files.createDirectories(configuredQuarantineRoot);
 
-            // 4. 解析真实路径
-            // 如果目录自身是符号链接，这里会解析到实际目标目录
+            // 4. 解析真实路径，确保后续文件操作使用规范化后的实际路径
+
             this.uploadRoot = configuredUploadRoot.toRealPath();
 
             this.quarantineRoot = configuredQuarantineRoot.toRealPath();
