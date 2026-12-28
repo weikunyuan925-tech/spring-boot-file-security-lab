@@ -64,6 +64,23 @@ class FileControllerUploadSecurityTest {
         }
     }
 
+    //一个真实 jpg 生成方法
+    private byte[] createValidJpeg() throws IOException {
+
+        BufferedImage image = new BufferedImage(
+                10,
+                10,
+                BufferedImage.TYPE_INT_RGB
+        );
+
+        try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+
+            ImageIO.write(image, "jpg", output);
+
+            return output.toByteArray();
+        }
+    }
+
     @Test
     void shouldRejectFileLargerThan10MiB() throws Exception {
 
@@ -556,5 +573,83 @@ class FileControllerUploadSecurityTest {
         org.mockito.Mockito.verifyNoInteractions(fileService);
     }
 
+    @Test
+    void shouldAcceptValidJpegAndDetectRealContent() throws IOException {
+        //合法 JPEG 即使客户端伪造 Content-Type，也应按真实文件内容识别为 image/jpeg，并正常上传。
+        // 测试客户端伪造 JPEG 的 Content-Type。
+
+        byte[] jpegContent = createValidJpeg();
+
+        MultipartFile file = new MockMultipartFile(
+                "file",
+                "image.jpg",
+                "application/pdf",
+                jpegContent
+        );
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileService fileService = mock(FileService.class);
+
+        FileController controller =
+                new FileController(null, fileService, null, null);
+
+        FileInfo info = new FileInfo();
+        info.setId(1L);
+        info.setOriginalName("image.jpg");
+        info.setStoredName("test-image.jpg");
+        info.setFileSize(file.getSize());
+
+        when(fileService.storeUploadedFile(
+                eq(file),
+                eq(1L),
+                eq("image.jpg"),
+                eq(".jpg"),
+                eq("image/jpeg")
+        )).thenReturn(info);
+
+        var result = controller.upload(file, request);
+
+        assertEquals(200, result.getCode());
+
+        verify(fileService, times(1)).storeUploadedFile(
+                eq(file),
+                eq(1L),
+                eq("image.jpg"),
+                eq(".jpg"),
+                eq("image/jpeg")
+        );
+    }
+
+
+    @Test
+    void shouldRejectJpegWithInvalidStructure() throws Exception {
+
+        //测试文件虽然包含 JPEG 文件头，但后续内容不是有效 JPEG。服务端必须拒绝，不能仅凭三个文件头字节就认定它是有效图片。
+
+        byte[] invalidJpegContent = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 't', 'h', 'i', 's', '-', 'i', 's', '-', 'n', 'o', 't', '-', 'a', '-', 'j', 'p', 'e', 'g'};
+
+        MultipartFile file = new MockMultipartFile(
+                "file",
+                "fake.jpg",
+                "image/jpeg",
+                invalidJpegContent
+        );
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileService fileService = mock(FileService.class);
+
+        FileController controller =
+                new FileController(null, fileService, null, null);
+
+        var result = controller.upload(file, request);
+
+        assertEquals(400, result.getCode());
+
+        verifyNoInteractions(fileService);
+    }
 
 }
