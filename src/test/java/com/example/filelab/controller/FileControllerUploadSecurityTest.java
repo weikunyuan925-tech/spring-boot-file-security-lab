@@ -4,11 +4,16 @@ package com.example.filelab.controller;
 import com.example.filelab.entity.FileInfo;
 import com.example.filelab.service.FileService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
@@ -17,6 +22,7 @@ import com.example.filelab.config.FileStorageConfig;
 import com.example.filelab.mapper.FileInfoMapper;
 import org.springframework.mock.web.MockMultipartFile;
 
+import javax.imageio.ImageIO;
 import java.nio.file.Path;
 import java.util.UUID;
 
@@ -26,6 +32,37 @@ import static org.mockito.Mockito.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class FileControllerUploadSecurityTest {
+
+    //一个真实 PDF 生成方法
+    private byte[] createValidPdf() throws IOException {
+
+        try (PDDocument document = new PDDocument();
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+
+            document.addPage(new PDPage());
+
+            document.save(output);
+
+            return output.toByteArray();
+        }
+    }
+
+    //一个真实 Png 生成方法
+    private byte[] createValidPng() throws IOException {
+
+        BufferedImage image = new BufferedImage(
+                10,
+                10,
+                BufferedImage.TYPE_INT_RGB
+        );
+
+        try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+
+            ImageIO.write(image, "png", output);
+
+            return output.toByteArray();
+        }
+    }
 
     @Test
     void shouldRejectFileLargerThan10MiB() throws Exception {
@@ -270,4 +307,254 @@ class FileControllerUploadSecurityTest {
                 "上传文件不能写入上传目录之外"
         );
     }
+
+    @Test
+    void shouldSanitizePathTraversalFilenameBeforeSaving() throws Exception {
+
+        //验证上传接口调用文件保存服务时，传入的是 evil.pdf，而不是原始的 ../../evil.pdf。
+
+        MultipartFile file = new MockMultipartFile(
+                "file",
+                //测试Linux 风格路径穿越
+                // "../../evil.pdf",
+                //测试 Windows 风格路径穿越。
+                "..\\..\\evil.pdf",
+                "application/pdf",
+                createValidPdf()
+        );
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileService fileService = mock(FileService.class);
+
+        FileInfo info = new FileInfo();
+        info.setId(1L);
+        info.setOriginalName("evil.pdf");
+        info.setStoredName("test-upload.pdf");
+        info.setFileSize(file.getSize());
+
+        when(fileService.storeUploadedFile(
+                eq(file),
+                eq(1L),
+                eq("evil.pdf"),
+                eq(".pdf"),
+                eq("application/pdf")
+        )).thenReturn(info);
+
+        FileController controller =
+                new FileController(null, fileService, null, null);
+
+        var result = controller.upload(file, request);
+
+        assertEquals(200, result.getCode());
+
+        verify(fileService, times(1)).storeUploadedFile(
+                eq(file),
+                eq(1L),
+                eq("evil.pdf"),
+                eq(".pdf"),
+                eq("application/pdf")
+        );
+    }
+
+
+    @Test
+    void shouldRejectInvalidFilenameBeforeCallingService() throws Exception {
+
+        //测试非法文件名是否会在 Controller 入口被拒绝。
+
+        MultipartFile file = new MockMultipartFile(
+                "file",
+                "..",
+                "application/pdf",
+                "%PDF-1.7 test content".getBytes(StandardCharsets.US_ASCII)
+        );
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileService fileService = mock(FileService.class);
+
+        FileController controller =
+                new FileController(null, fileService, null, null);
+
+        var result = controller.upload(file, request);
+
+        assertEquals(400, result.getCode());
+
+        org.mockito.Mockito.verifyNoInteractions(fileService);
+    }
+
+
+    @Test
+    void shouldRejectFileWhenExtensionDoesNotMatchContent() throws Exception {
+
+        //测试扩展名与真实文件内容不匹配。
+
+        byte[] pngSignature = {
+                (byte) 0x89, 0x50, 0x4E, 0x47,
+                0x0D, 0x0A, 0x1A, 0x0A
+        };
+
+        MultipartFile file = new MockMultipartFile(
+                "file",
+                "evil.pdf",
+                "application/pdf",
+                pngSignature
+        );
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileService fileService = mock(FileService.class);
+
+        FileController controller =
+                new FileController(null, fileService, null, null);
+
+        var result = controller.upload(file, request);
+
+        assertEquals(400, result.getCode());
+
+        org.mockito.Mockito.verifyNoInteractions(fileService);
+    }
+
+
+    @Test
+    void shouldDetectRealContentInsteadOfTrustingClientContentType() throws Exception {
+
+        //测试客户端伪造 Content-Type。
+
+        byte[] pngContent = createValidPng();
+
+        MultipartFile file = new MockMultipartFile(
+                "file",
+                "image.png",
+                "application/pdf",
+                pngContent
+        );
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileService fileService = mock(FileService.class);
+
+        FileController controller =
+                new FileController(null, fileService, null, null);
+
+        FileInfo info = new FileInfo();
+        info.setId(1L);
+        info.setOriginalName("image.png");
+        info.setStoredName("test-image.png");
+        info.setFileSize(file.getSize());
+
+        when(fileService.storeUploadedFile(
+                eq(file),
+                eq(1L),
+                eq("image.png"),
+                eq(".png"),
+                eq("image/png")
+        )).thenReturn(info);
+
+        var result = controller.upload(file, request);
+
+        assertEquals(200, result.getCode());
+
+        verify(fileService, times(1)).storeUploadedFile(
+                eq(file),
+                eq(1L),
+                eq("image.png"),
+                eq(".png"),
+                eq("image/png")
+        );
+    }
+
+
+    @Test
+    void shouldRejectPngWithInvalidStructure() throws Exception {
+
+        //只有正确的 PNG 文件头，后面却是无效数据，当前程序是否仍然允许上传
+
+        // PNG 文件头正确，但后续内容只是无效文本
+        byte[] fakePngContent = {
+                (byte) 0x89, 0x50, 0x4E, 0x47,
+                0x0D, 0x0A, 0x1A, 0x0A,
+                'T', 'H', 'I', 'S',
+                ' ', 'I', 'S', ' ', 'N', 'O', 'T', ' ', 'A',
+                ' ', 'R', 'E', 'A', 'L', ' ', 'P', 'N', 'G'
+        };
+
+        MultipartFile file = new MockMultipartFile(
+                "file",
+                "fake.png",
+                "image/png",
+                fakePngContent
+        );
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileService fileService = mock(FileService.class);
+
+        FileInfo info = new FileInfo();
+        info.setId(1L);
+        info.setOriginalName("fake.png");
+        info.setStoredName("test-fake.png");
+        info.setFileSize(file.getSize());
+
+        when(fileService.storeUploadedFile(
+                eq(file),
+                eq(1L),
+                eq("fake.png"),
+                eq(".png"),
+                eq("image/png")
+        )).thenReturn(info);
+
+        FileController controller =
+                new FileController(null, fileService, null, null);
+
+        var result = controller.upload(file, request);
+
+        assertEquals(400, result.getCode());
+
+        org.mockito.Mockito.verifyNoInteractions(fileService);
+    }
+
+
+    @Test
+    void shouldRejectPngExceedingMaximumPixelCount() throws Exception {
+
+        //增加超大图片测试
+        // 构造一个合法 PNG 图片，尺寸为 8000 × 6000
+        // 总像素 4800 万，超过当前 4000 万限制
+        BufferedImage image = new BufferedImage(
+                8000, 6000, BufferedImage.TYPE_INT_RGB
+        );
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", output);
+
+        MultipartFile file = new MockMultipartFile(
+                "file",
+                "large.png",
+                "image/png",
+                output.toByteArray()
+        );
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileService fileService = mock(FileService.class);
+
+        FileController controller =
+                new FileController(null, fileService, null, null);
+
+        var result = controller.upload(file, request);
+
+        assertEquals(400, result.getCode());
+
+        org.mockito.Mockito.verifyNoInteractions(fileService);
+    }
+
+
 }

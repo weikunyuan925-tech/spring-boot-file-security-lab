@@ -10,6 +10,8 @@ import com.example.filelab.mapper.FileInfoMapper;
 import com.example.filelab.service.FileService;
 import com.example.filelab.service.TokenService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.InputStreamResource;
@@ -17,6 +19,9 @@ import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.channels.Channels;
@@ -60,19 +65,19 @@ public class FileController {
         byte[] pngSignature = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
 
         if (startsWith(header, pngSignature)) {
-            return "image/png";
+            return isValidImage(file) ? "image/png" : null;
         }
 
         // JPEG 文件签名的前三个字节
         if (header.length >= 3 && (header[0] & 0xFF) == 0xFF && (header[1] & 0xFF) == 0xD8 && (header[2] & 0xFF) == 0xFF) {
-            return "image/jpeg";
+            return isValidImage(file) ? "image/jpeg" : null;
         }
 
         // PDF 文件头
         byte[] pdfSignature = "%PDF-".getBytes(StandardCharsets.US_ASCII);
 
         if (startsWith(header, pdfSignature)) {
-            return "application/pdf";
+            return isValidPdf(file) ? "application/pdf" : null;
         }
 
         return null;
@@ -663,4 +668,77 @@ public class FileController {
             return false;
         }
     }
+
+    private boolean isValidImage(MultipartFile file) {
+
+        //限制：PDF 目前仍然只检查 %PDF- 文件头。ImageIO 不处理 PDF，后续需要使用 PDF 专用解析库验证其结构。
+
+        //图片解码考虑超大尺寸图片导致的内存消耗，后续增加宽、高和总像素限制。
+        final int MAX_WIDTH = 10000;
+        final int MAX_HEIGHT = 10000;
+        final long MAX_PIXELS = 40_000_000L;
+
+        try (InputStream input = file.getInputStream();
+             ImageInputStream imageInput =
+                     ImageIO.createImageInputStream(input)) {
+
+            if (imageInput == null) {
+                return false;
+            }
+
+            Iterator<ImageReader> readers =
+                    ImageIO.getImageReaders(imageInput);
+
+            if (!readers.hasNext()) {
+                return false;
+            }
+
+            ImageReader reader = readers.next();
+
+            try {
+                reader.setInput(imageInput, true, true);
+
+                // 先读取图片宽高，不立即解码全部像素
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+
+                if (width <= 0 || height <= 0
+                        || width > MAX_WIDTH
+                        || height > MAX_HEIGHT
+                        || (long) width * height > MAX_PIXELS) {
+
+                    return false;
+                }
+
+                // 尺寸符合限制后，再进行完整解码
+                return reader.read(0) != null;
+
+            } finally {
+                reader.dispose();
+            }
+
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private boolean isValidPdf(MultipartFile file) {
+
+        //PDF 验证方法
+
+        try {
+            byte[] pdfBytes = file.getBytes();
+
+            try (PDDocument document = Loader.loadPDF(pdfBytes)) {
+
+                // 必须能够成功解析，并且至少包含一页
+                return document.getNumberOfPages() > 0;
+            }
+
+        } catch (IOException | RuntimeException e) {
+
+            return false;
+        }
+    }
+
 }
