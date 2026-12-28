@@ -652,4 +652,85 @@ class FileControllerUploadSecurityTest {
         verifyNoInteractions(fileService);
     }
 
+
+    @Test
+    void shouldRejectPdfWithInvalidStructure() throws Exception {
+
+        //PDF 文件头正确、实际结构无效时，是否会被拒绝
+
+        byte[] invalidPdfContent =
+                "%PDF-1.7\nthis-is-not-a-real-pdf"
+                        .getBytes(StandardCharsets.US_ASCII);
+
+        MultipartFile file = new MockMultipartFile(
+                "file",
+                "fake.pdf",
+                "application/pdf",
+                invalidPdfContent
+        );
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileService fileService = mock(FileService.class);
+
+        FileController controller =
+                new FileController(null, fileService, null, null);
+
+        var result = controller.upload(file, request);
+
+        assertEquals(400, result.getCode());
+
+        verifyNoInteractions(fileService);
+    }
+
+    @Test
+    void shouldAcceptValidPdfAndDetectRealContent() throws Exception {
+
+        //    检查 合法 PDF 是否能正常上传，确保 PDFBox 校验没有误拒正常文件
+
+        byte[] pdfContent = createValidPdf();
+
+        MultipartFile file = new MockMultipartFile(
+                "file",
+                "document.pdf",
+                "text/plain",
+                pdfContent
+        );
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("userId")).thenReturn(1L);
+
+        FileService fileService = mock(FileService.class);
+
+        FileController controller =
+                new FileController(null, fileService, null, null);
+
+        FileInfo info = new FileInfo();
+        info.setId(1L);
+        info.setOriginalName("document.pdf");
+        info.setStoredName("test-document.pdf");
+        info.setFileSize(file.getSize());
+
+        when(fileService.storeUploadedFile(
+                eq(file),
+                eq(1L),
+                eq("document.pdf"),
+                eq(".pdf"),
+                eq("application/pdf")
+        )).thenReturn(info);
+
+        var result = controller.upload(file, request);
+
+        assertEquals(200, result.getCode());
+
+        verify(fileService, times(1)).storeUploadedFile(
+                eq(file),
+                eq(1L),
+                eq("document.pdf"),
+                eq(".pdf"),
+                eq("application/pdf")
+        );
+    }
+
 }
