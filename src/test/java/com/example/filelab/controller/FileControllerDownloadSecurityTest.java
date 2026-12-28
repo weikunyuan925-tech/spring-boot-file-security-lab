@@ -210,6 +210,63 @@ class FileControllerDownloadSecurityTest {
         verify(fileService).getOwnedFile(fileId, userId);
     }
 
+
+    @Test
+    void shouldRejectDownloadWhenFilePathPointsToQuarantineDirectory() throws Exception {
+
+        //数据库记录指向隔离目录时，下载必须拒绝。
+
+        Long fileId = 5L;
+        Long userId = 1L;
+
+        String token = tokenService.createToken(userId);
+
+        // 创建上传目录
+        Path uploadRoot = tempDir.resolve("uploads");
+        Files.createDirectories(uploadRoot);
+
+        // 创建隔离目录
+        Path quarantineRoot = tempDir.resolve("quarantine");
+        Files.createDirectories(quarantineRoot);
+
+        // 在隔离目录中创建一个真实文件
+        Path quarantineFile = quarantineRoot.resolve("secret.txt");
+        byte[] secretContent = "Quarantine secret data"
+                .getBytes(StandardCharsets.UTF_8);
+        Files.write(quarantineFile, secretContent);
+
+        // 模拟数据库记录指向隔离目录
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setId(fileId);
+        fileInfo.setUserId(userId);
+        fileInfo.setFilePath(quarantineFile.toString());
+        fileInfo.setOriginalName("secret.txt");
+
+        when(fileService.getOwnedFile(fileId, userId))
+                .thenReturn(fileInfo);
+
+        when(fileStorageConfig.getUploadRoot())
+                .thenReturn(uploadRoot.toRealPath());
+
+        // 发起下载请求
+        mockMvc.perform(get("/api/file/download/{fileId}", fileId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
+
+        // 确认隔离文件仍然存在，内容没有被删除或修改
+        org.junit.jupiter.api.Assertions.assertTrue(
+                Files.exists(quarantineFile)
+        );
+
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                secretContent,
+                Files.readAllBytes(quarantineFile)
+        );
+
+        verify(fileService).getOwnedFile(fileId, userId);
+    }
+
     @Configuration(proxyBeanMethods = false)
     @Import({
             FileController.class,

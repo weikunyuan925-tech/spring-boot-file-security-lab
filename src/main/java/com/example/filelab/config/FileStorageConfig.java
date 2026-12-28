@@ -51,6 +51,14 @@ public class FileStorageConfig {
 
             Path configuredQuarantineRoot = Path.of(quarantineDir).toAbsolutePath().normalize();
 
+            if (Files.isSymbolicLink(configuredUploadRoot)) {
+                throw new IllegalStateException("文件上传目录不能是符号链接");
+            }
+
+            if (Files.isSymbolicLink(configuredQuarantineRoot)) {
+                throw new IllegalStateException("文件隔离目录不能是符号链接");
+            }
+
             // 3. 创建目录
             Files.createDirectories(configuredUploadRoot);
 
