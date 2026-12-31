@@ -51,6 +51,7 @@
         <dependency>
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
+            <version>26.10.0</version>
             <scope>runtime</scope>
         </dependency>
 
@@ -95,7 +96,7 @@
         <dependency>
             <groupId>org.apache.pdfbox</groupId>
             <artifactId>pdfbox</artifactId>
-            <version>3.0.6</version>
+            <version>3.0.8</version>
         </dependency>
         <!-- Windows 原生文件句柄 API -->
         <dependency>

@@ -6,6 +6,7 @@ import com.example.filelab.service.FileService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.web.multipart.MultipartFile;
@@ -730,6 +731,85 @@ class FileControllerUploadSecurityTest {
                 eq("document.pdf"),
                 eq(".pdf"),
                 eq("application/pdf")
+        );
+    }
+
+    @Disabled("仅复现同一 Windows 账户下本地进程替换文件的 TOCTOU 风险；当前项目方案不处理该威胁模型")
+    @Test
+    void shouldNotDeleteReplacementFileWhenDatabaseInsertFails() throws Exception {
+
+        //1. 上传服务成功创建文件 A。
+        //2. 数据库插入失败，进入 catch。
+        //3. 清理执行前，本地进程将路径对应的文件 A 替换为文件 B。
+        //4. Files.deleteIfExists(savedPath) 按路径删除文件 B。
+
+        Path uploadRoot = Files.createDirectory(
+                tempDir.resolve("cleanup-race-uploads")
+        );
+
+        UUID fixedUuid = UUID.fromString(
+                "44444444-4444-4444-4444-444444444444"
+        );
+
+        Path savedFile = uploadRoot.resolve(fixedUuid + ".pdf");
+
+        FileStorageConfig config = mock(FileStorageConfig.class);
+        when(config.getUploadRoot()).thenReturn(uploadRoot);
+
+        FileInfoMapper mapper = mock(FileInfoMapper.class);
+        when(mapper.insert(any(FileInfo.class)))
+                .thenThrow(new IllegalStateException("模拟数据库插入失败"));
+
+        FileService fileService = new FileService(mapper, config);
+
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "test.pdf",
+                "application/pdf",
+                "original-upload-content".getBytes(StandardCharsets.UTF_8)
+        );
+
+        byte[] replacementContent =
+                "replacement-file-content".getBytes(StandardCharsets.UTF_8);
+
+        try (
+                var mockedUuid = mockStatic(UUID.class, CALLS_REAL_METHODS);
+                var mockedFiles = mockStatic(Files.class, CALLS_REAL_METHODS)
+        ) {
+            mockedUuid.when(UUID::randomUUID).thenReturn(fixedUuid);
+
+            // 模拟：文件创建成功、数据库失败后，
+            // 清理执行前，同一账户的本地进程替换了文件。
+            mockedFiles.when(() -> Files.deleteIfExists(savedFile))
+                    .thenAnswer(invocation -> {
+                        Files.delete(savedFile);
+                        Files.write(savedFile, replacementContent);
+
+                        // 执行真实的 deleteIfExists。
+                        return invocation.callRealMethod();
+                    });
+
+            assertThrows(
+                    FileUploadException.class,
+                    () -> fileService.storeUploadedFile(
+                            file,
+                            1L,
+                            "test.pdf",
+                            ".pdf",
+                            "application/pdf"
+                    )
+            );
+        }
+
+        assertTrue(
+                Files.exists(savedFile),
+                "清理失败不能删除被替换后的文件"
+        );
+
+        assertArrayEquals(
+                replacementContent,
+                Files.readAllBytes(savedFile),
+                "替换后的文件内容不能被删除或修改"
         );
     }
 
