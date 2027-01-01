@@ -39,12 +39,13 @@
 
 - 修复措施：将 datasource 的用户名和密码改为从环境变量读取；如原凭据曾提交到仓库，应按凭据轮换流程修改。
 
-- ```java
+- ```yaml
   url: jdbc:mysql://localhost:3306/file_security_lab?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai
   username: ${DB_USERNAME}
   password: ${DB_PASSWORD}
-  启动应用时通过环境变量设置数据库用户名和密码，实际凭据仅保存在本机环境变量中，不写入仓库或审计报告。
   ```
+  
+- 启动应用时通过环境变量设置数据库用户名和密码，实际凭据仅保存在本机环境变量中，不写入仓库或审计报告。
 
 - 修复代码位置：/src/main/resources/application.yml
 
