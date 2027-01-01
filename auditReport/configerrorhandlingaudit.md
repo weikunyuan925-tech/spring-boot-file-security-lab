@@ -23,7 +23,7 @@
 | C04  | 检查 Actuator 等管理端点         | 不暴露不必要的敏感信息或高权限操作                     | 检查 `pom.xml`，未发现 Spring Boot Actuator 依赖。测试 `GET /actuator`、`GET /test`、`GET /api/test`、`GET /debug` 和 `GET /api/debug`。相关请求均返回 404，未发现这些测试路径暴露管理信息或调试数据。其他端点以源码映射检查为准。 | 本次测试未观察到异常（仅限本用例） |
 | E01  | 检查默认错误响应配置             | 未显式设置错误信息、堆栈和绑定错误的输出策略           | 发现/src/main/resources/application.yml当前配置没有明确设置以下错误响应选项 | 已修复                             |
 | E02  | 检查全局异常处理                 | 当前处理器主要处理文件上传异常，没有通用异常兜底处理器 | 1.提交格式错误的 JSON，返回400，Bad Request 的请求格式错误响应。响应中不出现 Java 堆栈、类名、源码路径、SQL 语句等内部信息。未因为请求格式错误导致应用崩溃。<br />2.验证未预期异常，编写一个临时的本地测试接口或自动化测试，主动抛出异常，创建AuditExceptionTestController测试类<br />@RestController<br/>@Profile("dev")<br/>@ConditionalOnProperty(<br/>        name = "audit.test-endpoints.enabled",<br/>        havingValue = "true"<br/>)<br/>@RequestMapping("/api/audit-test")<br/>public class AuditExceptionTestController {<br/>    @GetMapping("/exception")<br/>    public void triggerException() {<br/>        throw new IllegalStateException(<br/>                "E02-TEST-SECRET-SHOULD-NOT-LEAK"<br/>        );<br/>    }<br/>}<br />然后在配置中的程序实参中加入--spring.profiles.active=dev --audit.test-endpoints.enabled=true<br />启动测试，get http://localhost:8080/api/audit-test/exception，返回的 `500 Internal Server Error` 响应，检查 Response Body，未发现测试异常标记、Java 异常堆栈、源码路径及服务器绝对路径，符合预期。 | 本次测试未观察到异常（仅限本用例） |
-| E03  | 检查文件接口异常响应             | 下载接口对部分路径及 I/O 异常返回通用错误              | 1.下载不存在的文件<br />先登录，取得有效 Token。然后请求一个确定不存在的文件 ID。返回404，文件不存在<br />2.数据库有记录，但磁盘文件不存在<br />先登录，取得有效 Token。随后上传一个有效文件，后将上传目录内的是有效文件移出该目录，随后调取http://localhost:8080/api/file/download/？（？为数据库的file_id），返回404，文件不存在，随后将上传目录内的有效文件移出该目录，正常可以访问<br /> | 本次测试未观察到异常（仅限本用例） |
+| E03  | 检查文件接口异常响应             | 下载接口对部分路径及 I/O 异常返回通用错误              | 1.下载不存在的文件<br />先登录，取得有效 Token。然后请求一个确定不存在的文件 ID。返回404，文件不存在<br />2.数据库有记录，但磁盘文件不存在<br />先登录，取得有效 Token。随后上传一个有效文件，后将上传目录内的有效文件移出该目录，随后调取http://localhost:8080/api/file/download/？（？为数据库的file_id），返回404，文件不存在，随后将上传目录内的有效文件移出该目录，正常可以访问<br /> | 本次测试未观察到异常（仅限本用例） |
 | E04  | 检查无效 Token 响应              | TokenInterceptor 返回通用认证错误消息                  | 1.未添加 Authorization，未认证，返回 401<br/>2.token使用无效值，Bearer后附带过期 Token，返回认证失败，401<br/>3.Authorization中Bearer后不附带有效 Token	返回认证失败，401<br/>4.在Authorization 请求头中，Type 选择 `Basic Auth`，Username 填 `user`，Password 填 `pass`。返回认证失败，401<br/> | 本次测试未观察到异常（仅限本用例） |
 | E05  | 检查异常响应中的 SQL、堆栈和路径 | 不向客户端泄露不必要的内部信息                         | 1.发现/src/main/resources/application.yml当前配置没有明确设置以下错误响应选项<br />2.sql注入测试，使用http://localhost:8080/api/user/login，<br />{ "username": "' OR '1'='1' -- ",   "password": "wrong-password" }，访问，返回401，用户名或者密码错误，未有异常，该结果仅代表本次测试输入和测试路径下未观察到异常，不代表已证明不存在 SQL 注入漏洞 | 本次测试未观察到异常（仅限本用例） |
 
@@ -43,7 +43,7 @@
   url: jdbc:mysql://localhost:3306/file_security_lab?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai
   username: ${DB_USERNAME}
   password: ${DB_PASSWORD}
-  增加启动时的环境变量，我数据库系统的真实username和password
+  启动应用时通过环境变量设置数据库用户名和密码，实际凭据仅保存在本机环境变量中，不写入仓库或审计报告。
   ```
 
 - 修复代码位置：/src/main/resources/application.yml
