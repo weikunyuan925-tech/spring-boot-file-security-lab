@@ -37,7 +37,7 @@
 
 - 风险等级：当时未评级（历史记录）
 
-- 修复措施：在datasource中将明文改为获取环境变量，之前的账户密码最好进行修改
+- 修复措施：将 datasource 的用户名和密码改为从环境变量读取；如原凭据曾提交到仓库，应按凭据轮换流程修改。
 
 - ```java
   url: jdbc:mysql://localhost:3306/file_security_lab?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai
