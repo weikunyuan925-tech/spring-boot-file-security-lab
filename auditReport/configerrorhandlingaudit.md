@@ -48,7 +48,7 @@
 
 - 修复代码位置：/src/main/resources/application.yml
 
-- 修复后验证：本次测试未观察到异常（仅限本用例）
+- 修复后验证：历史记录未保留可复核的验证步骤及完整结果；本项不作为当前版本已通过安全验证的依据。
 
 ### 4.2、问题二
 
@@ -74,7 +74,7 @@
 
 - 修复代码位置：/spring-boot-file-security-lab/\.gitignore
 
-- 修复后验证：无异常
+- 修复后验证：历史记录未保留可复核的验证步骤及完整结果；本项不作为当前版本已通过安全验证的依据。
 
 ### 4.3、问题三
 
@@ -111,7 +111,7 @@
 
 - 修复代码位置：src/main/java/com/example/filelab/config/FileStorageConfig.java，/src/main/resources/application.yml
 
-- 修复后验证：无异常
+- 修复后验证：历史记录未保留可复核的验证步骤及完整结果；本项不作为当前版本已通过安全验证的依据。
 
 ### 4.4、问题四
 
@@ -131,7 +131,7 @@
 
 - 修复代码位置：/src/main/resources/application.yml
 
-- 修复后验证：无异常
+- 修复后验证：历史记录未保留可复核的验证步骤及完整结果；本项不作为当前版本已通过安全验证的依据。
 
 ## 5. 回归验证
 
